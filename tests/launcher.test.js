@@ -6,9 +6,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const crypto = require('node:crypto');
+const assetName = 'settings-tui-v0.1.23-x86_64-unknown-linux-gnu.tar.gz';
+const archiveFixture = 'fixture archive';
+const archiveDigest = crypto.createHash('sha256').update(archiveFixture).digest('hex');
 const source = fs.readFileSync(path.join(__dirname, '..', 'bin', 'settings-tui.js'), 'utf8');
 
-function runLauncher(t, setup, spawn) {
+function runLauncher(t, setup, spawn, runtime = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-tui-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const pkg = path.join(root, 'package');
@@ -29,11 +33,16 @@ function runLauncher(t, setup, spawn) {
     bin, pkg, launcher,
     bundled: path.join(bin, 'settings-tui'),
     built: path.join(pkg, 'target', 'release', 'settings-tui'),
-    executable(name, executable = true) {
+    executable(name, executable = true, arch = 'x64') {
       const actual = map(name);
       fs.mkdirSync(path.dirname(actual), { recursive: true });
-      // Only magic bytes are relevant; this is NOT a runnable binary.
-      fs.writeFileSync(actual, Buffer.from([0x7f, 0x45, 0x4c, 0x46]), { mode: executable ? 0o755 : 0o644 });
+      // Synthetic ELF header, intentionally not a runnable binary.
+      const header = Buffer.alloc(64);
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46]).copy(header);
+      header[4] = 2; header[5] = 1; header[6] = 1;
+      header.writeUInt16LE(3, 16); // PIE
+      header.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18);
+      fs.writeFileSync(actual, header, { mode: executable ? 0o755 : 0o644 });
     },
     script(name) {
       const actual = map(name);
@@ -59,6 +68,7 @@ function runLauncher(t, setup, spawn) {
     accessSync: (p, mode) => fs.accessSync(map(p), mode),
     openSync: (p, flags) => fs.openSync(map(p), flags),
     readSync: (...args) => fs.readSync(...args),
+    readFileSync: (p, opts) => fs.readFileSync(map(p), opts),
     closeSync: fd => fs.closeSync(fd),
     chmodSync: (p, mode) => fs.chmodSync(map(p), mode),
     unlinkSync: p => fs.unlinkSync(map(p)),
@@ -74,7 +84,8 @@ function runLauncher(t, setup, spawn) {
     require(name) {
       if (name === 'path') return path;
       if (name === 'fs') return mockFs;
-      if (name === '../package.json') return { version: '0.1.23' };
+      if (name === 'crypto') return crypto;
+      if (name === '../package.json') return { version: runtime.version === undefined ? '0.1.23' : runtime.version };
       if (name === 'child_process') return {
         spawnSync(command, args) {
           calls.push({ command, args: Array.from(args) });
@@ -85,6 +96,9 @@ function runLauncher(t, setup, spawn) {
     },
     process: {
       argv: ['node', launcher, '--diagnose'],
+      platform: runtime.platform || 'linux',
+      arch: runtime.arch || 'x64',
+      report: { getReport: () => ({ header: { glibcVersionRuntime: runtime.glibc === false ? undefined : '2.36' } }) },
       stderr: { write: message => stderr.push(String(message)) },
       exit(code) { exitCode = code; throw EXIT; },
     },
@@ -100,6 +114,15 @@ function runLauncher(t, setup, spawn) {
 
 const ok = () => ({ status: 0 });
 const fail = () => ({ status: 1 });
+function fixtureCurl(args, digest = archiveDigest, name = assetName, archive = archiveFixture) {
+  const output = args[args.indexOf('-o') + 1];
+  if (args.some(arg => arg.endsWith('.sha256'))) {
+    fs.writeFileSync(output, digest + '  ' + name + '\n');
+  } else {
+    fs.writeFileSync(output, archive);
+  }
+  return { status: 0 };
+}
 
 test('global npm link back to launcher does not shadow bundled executable', t => {
   const r = runLauncher(t, f => {
@@ -178,14 +201,11 @@ test('reported cargo success with text output is not launched', t => {
 
 test('failed archive extraction does not launch partial binary', t => {
   const r = runLauncher(t, () => {}, (command, args, f) => {
-    if (command === 'curl') {
-      fs.writeFileSync(args[args.indexOf('-o') + 1], 'fixture archive');
-      return { status: 0 };
-    }
+    if (command === 'curl') return fixtureCurl(args);
     if (command === 'tar') f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'));
     return { status: 1 };
   });
-  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'tar']);
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl', 'tar']);
   assert.equal(r.exitCode, 1);
   assert.equal(fs.existsSync(r.fixture.bundled), false);
   assert.equal(fs.readdirSync(r.fixture.bin).some(n => n.startsWith('.settings-tui-download-')), false);
@@ -194,17 +214,14 @@ test('failed archive extraction does not launch partial binary', t => {
 test('successful extraction publishes only verified staged candidate', t => {
   const r = runLauncher(t, () => {}, (command, args, f) => {
     if (command === 'cargo') return { status: 1 };
-    if (command === 'curl') {
-      fs.writeFileSync(args[args.indexOf('-o') + 1], 'fixture archive');
-      return { status: 0 };
-    }
+    if (command === 'curl') return fixtureCurl(args);
     if (command === 'tar') {
       f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'));
       return { status: 0 };
     }
     return { status: 0 };
   });
-  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'tar', r.fixture.bundled]);
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl', 'tar', r.fixture.bundled]);
   const tar = r.calls.find(c => c.command === 'tar');
   assert.notEqual(tar.args[tar.args.indexOf('-C') + 1], r.fixture.bin);
   assert.equal(fs.existsSync(r.fixture.bundled), true);
@@ -214,17 +231,120 @@ test('successful extraction publishes only verified staged candidate', t => {
 test('archive symlink is rejected rather than publishing executable link', t => {
   const r = runLauncher(t, f => f.executable(path.join(f.pkg, 'external-target')), (command, args, f) => {
     if (command === 'cargo') return { status: 1 };
-    if (command === 'curl') {
-      fs.writeFileSync(args[args.indexOf('-o') + 1], 'fixture archive');
-      return { status: 0 };
-    }
+    if (command === 'curl') return fixtureCurl(args);
     if (command === 'tar') {
       f.symlink(path.join(args[args.indexOf('-C') + 1], 'settings-tui'), path.join(f.pkg, 'external-target'));
       return { status: 0 };
     }
     return { status: 0 };
   });
-  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'tar']);
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl', 'tar']);
   assert.equal(fs.existsSync(r.fixture.bundled), false);
   assert.equal(r.exitCode, 1);
+});
+
+test('x64 bundled artifact is skipped on ARM64 in favor of matching native build', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled), (command, _args, f) => {
+    if (command === 'cargo') f.executable(f.built, true, 'arm64');
+    return { status: 0 };
+  }, { arch: 'arm64' });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', r.fixture.built]);
+  assert.equal(r.exitCode, 0);
+});
+
+test('ARM64 missing native build does not download x64 recovery', t => {
+  const r = runLauncher(t, () => {}, fail, { arch: 'arm64' });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /only Linux x64 GNU/);
+});
+
+test('non-Linux runtime fails before selecting or launching files', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled), ok, { platform: 'darwin' });
+  assert.deepEqual(r.calls, []);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /darwin\/x64/);
+});
+
+test('unknown Linux architecture does not trigger native or recovery commands', t => {
+  const r = runLauncher(t, () => {}, fail, { arch: 'riscv64' });
+  assert.deepEqual(r.calls, []);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /linux\/riscv64/);
+});
+
+test('GNU recovery is skipped when glibc runtime cannot be established', t => {
+  const r = runLauncher(t, () => {}, fail, { glibc: false });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /only Linux x64 GNU/);
+});
+
+test('truncated ELF magic is not a complete native executable header', t => {
+  const r = runLauncher(t, f => {
+    fs.writeFileSync(f.bundled, Buffer.from([0x7f, 0x45, 0x4c, 0x46]), { mode: 0o755 });
+  }, fail);
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl']);
+  assert.equal(r.exitCode, 1);
+});
+
+test('missing official checksum stops before downloading the archive', t => {
+  const r = runLauncher(t, () => {}, fail);
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl']);
+  assert.match(r.calls[1].args.join(' '), /settings-tui-v0\.1\.23-x86_64-unknown-linux-gnu\.tar\.gz\.sha256/);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /Published checksum unavailable/);
+});
+
+test('malformed published checksum stops before archive download', t => {
+  const r = runLauncher(t, () => {}, (command, args) => {
+    if (command === 'curl') return fixtureCurl(args, 'wronghash');
+    return { status: 1 };
+  });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /Invalid published checksum/);
+});
+
+test('checksum naming a different archive is rejected', t => {
+  const r = runLauncher(t, () => {}, (command, args) => {
+    if (command === 'curl') return fixtureCurl(args, archiveDigest, 'other.tar.gz');
+    return { status: 1 };
+  });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /unexpected asset filename/);
+});
+
+test('archive digest mismatch stops before extraction and leaves no published binary', t => {
+  const r = runLauncher(t, () => {}, (command, args) => {
+    if (command === 'curl') return fixtureCurl(args, archiveDigest, assetName, 'different bytes');
+    return { status: 1 };
+  });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /checksum mismatch/);
+  assert.equal(fs.existsSync(r.fixture.bundled), false);
+  assert.equal(fs.readdirSync(r.fixture.bin).some(n => n.startsWith('.settings-tui-download-')), false);
+});
+
+test('non-stable version cannot trigger recovery URL guessing', t => {
+  const r = runLauncher(t, () => {}, fail, { version: '0.1.23-dev' });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /exact stable release/);
+});
+
+test('matching checksum but wrong ELF architecture is not published', t => {
+  const r = runLauncher(t, () => {}, (command, args, f) => {
+    if (command === 'curl') return fixtureCurl(args);
+    if (command === 'tar') {
+      f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'), true, 'arm64');
+      return { status: 0 };
+    }
+    return { status: 1 };
+  });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl', 'tar']);
+  assert.equal(r.exitCode, 1);
+  assert.equal(fs.existsSync(r.fixture.bundled), false);
 });

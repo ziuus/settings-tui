@@ -78,7 +78,7 @@ paru -S settings-tui-bin
 ```
 
 ### 3. Instant Run via npx (Zero Install)
-On Linux, the npm launcher prefers a bundled executable, then an installed native `settings-tui` executable. If neither is available, it attempts a Cargo build or the existing x86_64 GitHub prebuilt fallback. The prebuilt fallback is not a promise of support for every CPU architecture.
+On Linux, the npm launcher recognizes native x64 and ARM64 executable headers and prefers a matching bundled or installed `settings-tui` binary. If neither is available, it attempts a local Cargo build. Automatic GitHub release recovery is currently limited to Linux x64 with a detectable GNU libc runtime, because the published artifact targets `x86_64-unknown-linux-gnu`. It requires the exact release's published `.sha256` file and a matching archive SHA-256 before extraction. Missing or invalid checksums, unsupported recovery runtimes, and mismatched binaries fail closed. A checksum from the same GitHub release is an integrity check, not an independent signature or a guarantee of runtime compatibility. Other platforms/architectures need a compatible native build.
 ```bash
 npx settings-tui
 ```
@@ -218,7 +218,7 @@ Checking Linux platform and backend capabilities...
 
 ## 🤝 Contributing & Community Roadmap
 
-The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures and staged archive extraction. Run `node --test tests/launcher.test.js` from the repository; these tests use fake executable headers and stub commands, without launching settings or downloading files.
+The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures, architecture selection, published checksum verification and staged archive extraction. Run `node --test tests/launcher.test.js` from the repository; these tests use fake executable headers and stub commands, without launching settings or downloading files.
 
 Contributions of all sizes are welcome! Please check out [CONTRIBUTING.md](CONTRIBUTING.md) for local dev setup, coding standards, and testing guidelines.
 
