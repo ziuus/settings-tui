@@ -78,7 +78,7 @@ paru -S settings-tui-bin
 ```
 
 ### 3. Instant Run via npx (Zero Install)
-You can launch `settings-tui` immediately without compiling:
+On Linux, the npm launcher prefers a bundled executable, then an installed native `settings-tui` executable. If neither is available, it attempts a Cargo build or the existing x86_64 GitHub prebuilt fallback. The prebuilt fallback is not a promise of support for every CPU architecture.
 ```bash
 npx settings-tui
 ```
@@ -217,6 +217,8 @@ Checking Linux platform and backend capabilities...
 ---
 
 ## 🤝 Contributing & Community Roadmap
+
+The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures and staged archive extraction. Run `node --test tests/launcher.test.js` from the repository; these tests use fake executable headers and stub commands, without launching settings or downloading files.
 
 Contributions of all sizes are welcome! Please check out [CONTRIBUTING.md](CONTRIBUTING.md) for local dev setup, coding standards, and testing guidelines.
 
