@@ -46,24 +46,55 @@ const possiblePaths = [
   '/usr/local/bin/settings-tui'
 ];
 
-let binPath = possiblePaths.find(isNativeExecutable);
+let compatibilityFailure = false;
 
-if (!binPath) {
-  try {
-    const buildRes = spawnSync('cargo', ['build', '--release'], {
-      cwd: path.join(__dirname, '..'),
-      stdio: 'inherit'
-    });
-    if (buildRes.status === 0) {
-      const builtPath = path.join(__dirname, '..', 'target', 'release', 'settings-tui');
-      if (isNativeExecutable(builtPath)) {
-        binPath = builtPath;
-      }
+// A matching ELF header does not prove its interpreter is installed. Linux
+// may report ENOENT (e.g. GNU loader absent on musl), or ENOEXEC, before
+// starting any child. Only those pre-launch failures permit another candidate.
+// An actual child exit, signal, permission failure or other error is final;
+// do not rerun settings actions that might already have executed.
+function tryLaunch(candidate) {
+  if (!isNativeExecutable(candidate)) return;
+  const child = spawnSync(candidate, process.argv.slice(2), {
+    stdio: 'inherit'
+  });
+
+  if (child.error) {
+    if (child.pid === 0 && child.status === null && !child.signal
+        && (child.error.code === 'ENOENT' || child.error.code === 'ENOEXEC')) {
+      compatibilityFailure = true;
+      console.error(`Could not start settings-tui at ${candidate}: ${child.error.message}. Trying a compatible fallback.`);
+      return;
     }
-  } catch (_err) {
-    // cargo not found or failed
+    console.error(`Error: could not launch settings-tui: ${child.error.message}`);
+    process.exit(1);
   }
+  if (child.status === null) {
+    console.error(`Error: settings-tui did not exit normally${child.signal ? ` (signal ${child.signal})` : ''}.`);
+    process.exit(1);
+  }
+  process.exit(child.status);
 }
+
+for (const candidate of possiblePaths) {
+  tryLaunch(candidate);
+}
+
+// No candidate successfully started. A local build may produce an executable
+// for this runtime even when a packaged binary requires a different loader.
+let builtPath;
+try {
+  const buildRes = spawnSync('cargo', ['build', '--release'], {
+    cwd: path.join(__dirname, '..'),
+    stdio: 'inherit'
+  });
+  if (buildRes.status === 0) {
+    builtPath = path.join(__dirname, '..', 'target', 'release', 'settings-tui');
+  }
+} catch (_err) {
+  // cargo not found or failed
+}
+if (builtPath) tryLaunch(builtPath);
 
 function hasGlibcRuntime() {
   try {
@@ -83,8 +114,11 @@ function readPublishedChecksum(checksumFile, assetName) {
   return match[1].toLowerCase();
 }
 
-const recoverySupported = !binPath && process.arch === 'x64' && hasGlibcRuntime();
-if (!binPath && !recoverySupported) {
+// The verified download is attempted at most once, after native candidates
+// and local build have failed to start.
+let binPath;
+const recoverySupported = process.arch === 'x64' && hasGlibcRuntime();
+if (!recoverySupported) {
   console.error('No precompiled recovery artifact for this runtime (only Linux x64 GNU is published). Install a compatible native binary or build from source.');
 }
 
@@ -134,22 +168,10 @@ if (recoverySupported) {
   }
 }
 
-if (!binPath) {
-  console.error('Error: settings-tui binary could not be located.');
-  console.error('Ensure Rust/Cargo is installed or download prebuilt releases from: https://github.com/ziuus/settings-tui/releases');
-  process.exit(1);
-}
+if (binPath) tryLaunch(binPath);
 
-const child = spawnSync(binPath, process.argv.slice(2), {
-  stdio: 'inherit'
-});
-
-if (child.error) {
-  console.error(`Error: could not launch settings-tui: ${child.error.message}`);
-  process.exit(1);
-}
-if (child.status === null) {
-  console.error(`Error: settings-tui did not exit normally${child.signal ? ` (signal ${child.signal})` : ''}.`);
-  process.exit(1);
-}
-process.exit(child.status);
+console.error(compatibilityFailure
+  ? 'Error: no compatible settings-tui binary could be started.'
+  : 'Error: settings-tui binary could not be located.');
+console.error('Ensure Rust/Cargo is installed or download prebuilt releases from: https://github.com/ziuus/settings-tui/releases');
+process.exit(1);
