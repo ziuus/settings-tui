@@ -3,6 +3,16 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+
+// npm advertises Linux only. Explicitly discriminate known 64-bit Linux
+// ELF architectures; the published recovery artifact currently covers x64 GNU.
+const elfMachines = { x64: 62, arm64: 183 };
+const machine = elfMachines[process.arch];
+if (process.platform !== 'linux' || !machine) {
+  console.error(`Error: no supported npm launcher target for ${process.platform}/${process.arch}. Use a compatible native source build.`);
+  process.exit(1);
+}
 
 // npm's global bin links can point back to this JavaScript launcher. A
 // candidate must be an executable Linux ELF binary, not just an existing file.
@@ -13,9 +23,13 @@ function isNativeExecutable(candidate) {
     if (!fs.statSync(candidate).isFile()) return false;
     fs.accessSync(candidate, fs.constants.X_OK);
     fd = fs.openSync(candidate, 'r');
-    const magic = Buffer.alloc(4);
-    return fs.readSync(fd, magic, 0, magic.length, 0) === magic.length
-      && magic.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    const header = Buffer.alloc(64);
+    if (fs.readSync(fd, header, 0, header.length, 0) !== header.length) return false;
+    const elfType = header.readUInt16LE(16);
+    return header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))
+      && header[4] === 2 && header[5] === 1 && header[6] === 1
+      && (elfType === 2 || elfType === 3)
+      && header.readUInt16LE(18) === machine;
   } catch (_err) {
     return false;
   } finally {
@@ -51,19 +65,57 @@ if (!binPath) {
   }
 }
 
-if (!binPath) {
+function hasGlibcRuntime() {
+  try {
+    return Boolean(process.report?.getReport()?.header?.glibcVersionRuntime);
+  } catch (_err) {
+    return false;
+  }
+}
+
+function readPublishedChecksum(checksumFile, assetName) {
+  if (!fs.statSync(checksumFile).isFile() || fs.statSync(checksumFile).size > 1024) {
+    throw new Error('Invalid published checksum file.');
+  }
+  // sha256sum publishes a single digest and the exact release asset filename.
+  const match = /^([0-9a-fA-F]{64})[ \t]+\*?([^\r\n]+)\r?\n?$/.exec(fs.readFileSync(checksumFile, 'utf8'));
+  if (!match || match[2] !== assetName) throw new Error('Invalid published checksum or unexpected asset filename.');
+  return match[1].toLowerCase();
+}
+
+const recoverySupported = !binPath && process.arch === 'x64' && hasGlibcRuntime();
+if (!binPath && !recoverySupported) {
+  console.error('No precompiled recovery artifact for this runtime (only Linux x64 GNU is published). Install a compatible native binary or build from source.');
+}
+
+if (recoverySupported) {
   let stagingDir;
   try {
     const pkg = require('../package.json');
-    const ver = pkg.version || '0.1.15';
-    const downloadUrl = `https://github.com/ziuus/settings-tui/releases/download/v${ver}/settings-tui-v${ver}-x86_64-unknown-linux-gnu.tar.gz`;
+    const ver = pkg.version;
+    if (typeof ver !== 'string' || !/^\d+\.\d+\.\d+$/.test(ver)) {
+      throw new Error('Cannot identify an exact stable release for recovery.');
+    }
+    const assetName = `settings-tui-v${ver}-x86_64-unknown-linux-gnu.tar.gz`;
+    const downloadUrl = `https://github.com/ziuus/settings-tui/releases/download/v${ver}/${assetName}`;
     const destDir = path.join(__dirname);
     // Do not expose a partial archive extraction as a future launch candidate.
     stagingDir = fs.mkdtempSync(path.join(destDir, '.settings-tui-download-'));
     const destTar = path.join(stagingDir, 'settings-tui.tar.gz');
+    const checksumFile = path.join(stagingDir, 'settings-tui.tar.gz.sha256');
+    process.stderr.write('Checking published settings-tui release checksum...\n');
+    const checksumRes = spawnSync('curl', ['-fSL', '--max-filesize', '1024', `${downloadUrl}.sha256`, '-o', checksumFile], { stdio: 'inherit' });
+    if (checksumRes.status !== 0 || !fs.existsSync(checksumFile)) {
+      throw new Error('Published checksum unavailable; refusing unverified download.');
+    }
+    const expectedHash = readPublishedChecksum(checksumFile, assetName);
     process.stderr.write('Downloading precompiled settings-tui binary...\n');
     const curlRes = spawnSync('curl', ['-fSL', downloadUrl, '-o', destTar], { stdio: 'inherit' });
     if (curlRes.status === 0 && fs.existsSync(destTar)) {
+      const actualHash = crypto.createHash('sha256').update(fs.readFileSync(destTar)).digest('hex');
+      if (actualHash !== expectedHash) {
+        throw new Error('Release archive checksum mismatch; refusing extraction.');
+      }
       const tarRes = spawnSync('tar', ['-xzf', destTar, '-C', stagingDir, '--', 'settings-tui'], { stdio: 'inherit' });
       const stagedBin = path.join(stagingDir, 'settings-tui');
       if (tarRes.status === 0 && fs.existsSync(stagedBin) && fs.lstatSync(stagedBin).isFile()) {
@@ -75,8 +127,8 @@ if (!binPath) {
         }
       }
     }
-  } catch (_err) {
-    // download fallback failed
+  } catch (err) {
+    console.error(`Precompiled recovery failed: ${err.message}`);
   } finally {
     if (stagingDir) fs.rmSync(stagingDir, { recursive: true, force: true });
   }
