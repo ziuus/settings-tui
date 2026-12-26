@@ -79,4 +79,4 @@ jobs:
         with:
           node-version: '20.x'
       - name: Run isolated launcher tests
-        run: node --test tests/launcher.test.js tests/installer.test.js tests/release-guard.test.js
+        run: node --test tests/launcher.test.js tests/installer.test.js tests/release-guard.test.js tests/release-assets.test.js

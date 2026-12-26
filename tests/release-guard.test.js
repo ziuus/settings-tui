@@ -73,10 +73,12 @@ test('workflow gates job by tag and requires validated version before build, pub
   const preflight = workflow.indexOf('node .github/scripts/check-release-version.js');
   const build = workflow.indexOf('cargo build --release');
   const publish = workflow.indexOf('npx npm@latest publish');
-  const upload = workflow.indexOf('gh release upload');
-  assert.ok(0 < preflight && preflight < build && build < publish && publish < upload);
+  const assetsCheck = workflow.indexOf('node .github/scripts/release-assets.js "$CURRENT_VER" --check');
+  const upload = workflow.indexOf('node .github/scripts/release-assets.js "$CURRENT_VER" --publish');
+  assert.ok(0 < preflight && preflight < build && build < assetsCheck && assetsCheck < publish && publish < upload);
   assert.match(workflow, /cargo metadata --no-deps --format-version 1 --locked --offline/);
   assert.match(workflow, /cargo build --release --all-features --locked/);
-  assert.equal((workflow.match(/CURRENT_VER: \$\{\{ steps\.release-version\.outputs\.version \}\}/g) || []).length, 2);
+  assert.equal((workflow.match(/CURRENT_VER: \$\{\{ steps\.release-version\.outputs\.version \}\}/g) || []).length, 3);
+  assert.doesNotMatch(workflow, /--clobber/);
   assert.doesNotMatch(workflow, /require\('\.\/package\.json'\)/);
 });
