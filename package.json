@@ -9,7 +9,7 @@
   },
   "preferGlobal": true,
   "scripts": {
-    "postinstall": "cargo build --release || echo \"Failed to build binary. Ensure Rust is installed.\"",
+    "postinstall": "node bin/settings-tui.js --install-only",
     "start": "node bin/settings-tui.js",
     "build": "cargo build --release",
     "test": "cargo test --all-features",

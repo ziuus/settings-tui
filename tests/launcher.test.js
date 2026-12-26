@@ -65,6 +65,7 @@ function runLauncher(t, setup, spawn, runtime = {}) {
     mkdtempSync: p => fs.mkdtempSync(map(p)),
     rmSync: (p, opts) => fs.rmSync(map(p), opts),
     renameSync: (from, to) => fs.renameSync(map(from), map(to)),
+    copyFileSync: (from, to, flags) => fs.copyFileSync(map(from), map(to), flags),
     accessSync: (p, mode) => fs.accessSync(map(p), mode),
     openSync: (p, flags) => fs.openSync(map(p), flags),
     readSync: (...args) => fs.readSync(...args),
@@ -95,7 +96,7 @@ function runLauncher(t, setup, spawn, runtime = {}) {
       throw new Error('Unexpected require: ' + name);
     },
     process: {
-      argv: ['node', launcher, '--diagnose'],
+      argv: ['node', launcher, ...(runtime.args || ['--diagnose'])],
       platform: runtime.platform || 'linux',
       arch: runtime.arch || 'x64',
       report: { getReport: () => ({ header: { glibcVersionRuntime: runtime.glibc === false ? undefined : '2.36' } }) },
@@ -426,4 +427,73 @@ test('nonzero child PID makes even a compatibility-like error final', t => {
   }, () => ({ ...prelaunchError('ENOENT'), pid: 42 }));
   assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled]);
   assert.equal(r.exitCode, 1);
+});
+
+test('install mode validates bundled exact version without starting settings or building', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled),
+    () => ({ status: 0, stdout: 'settings-tui 0.1.23\n' }), { args: ['--install-only'] });
+  assert.deepEqual(r.calls, [{ command: r.fixture.bundled, args: ['--version'] }]);
+  assert.equal(r.exitCode, 0);
+  assert.match(r.stderr, /verified and ready/);
+});
+
+test('install mode refuses to count a system-wide executable or local symlink as package proof', t => {
+  const r = runLauncher(t, f => {
+    const local = path.join(f.pkg, 'linked-target');
+    f.executable(local);
+    f.symlink(f.bundled, local);
+    f.executable('/usr/bin/settings-tui');
+  }, fail, { args: ['--install-only'] });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /non-regular package-local executable/);
+});
+
+test('install mode replaces stale bundled candidate with verified locked native build', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled), (command, args, f) => {
+    if (command === f.bundled) return { status: 0, stdout: 'settings-tui 0.1.22\n' };
+    if (command === 'cargo') {
+      assert.deepEqual(args, ['build', '--release', '--locked']);
+      f.executable(f.built);
+      fs.appendFileSync(f.built, 'verified-build-fixture');
+      return ok();
+    }
+    return { status: 0, stdout: 'settings-tui 0.1.23\n' };
+  }, { args: ['--install-only'] });
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled, 'cargo', r.fixture.built]);
+  assert.equal(r.exitCode, 0);
+  assert.deepEqual(fs.readFileSync(r.fixture.bundled), fs.readFileSync(r.fixture.built));
+  assert.equal(fs.readdirSync(r.fixture.bin).some(n => n.startsWith('.settings-tui-install-')), false);
+});
+
+test('install mode refuses verified-digest recovery with wrong version before publishing it', t => {
+  const r = runLauncher(t, () => {}, (command, args, f) => {
+    if (command === 'cargo') return fail();
+    if (command === 'curl') return fixtureCurl(args);
+    if (command === 'tar') {
+      f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'));
+      return ok();
+    }
+    return { status: 0, stdout: 'settings-tui 0.1.22\n' };
+  }, { args: ['--install-only'] });
+  assert.equal(r.exitCode, 1);
+  assert.equal(fs.existsSync(r.fixture.bundled), false);
+  assert.equal(fs.readdirSync(r.fixture.bin).some(n => n.startsWith('.settings-tui-download-')), false);
+  assert.deepEqual(r.calls.at(-1).args, ['--version']);
+});
+
+test('install mode verifies staged recovery exactly once and only then publishes and succeeds', t => {
+  const r = runLauncher(t, () => {}, (command, args, f) => {
+    if (command === 'cargo') return fail();
+    if (command === 'curl') return fixtureCurl(args);
+    if (command === 'tar') {
+      f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'));
+      return ok();
+    }
+    return { status: 0, stdout: 'settings-tui 0.1.23\n' };
+  }, { args: ['--install-only'] });
+  assert.equal(r.exitCode, 0);
+  assert.equal(fs.existsSync(r.fixture.bundled), true);
+  assert.equal(r.calls.filter(c => c.args.includes('--version')).length, 1);
+  assert.equal(fs.readdirSync(r.fixture.bin).some(n => n.startsWith('.settings-tui-download-')), false);
 });

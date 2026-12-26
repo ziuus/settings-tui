@@ -5,6 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
+const installOnly = process.argv.length === 3 && process.argv[2] === '--install-only';
+const packageVersion = require('../package.json').version;
+const installedPath = path.join(__dirname, 'settings-tui');
+
 // npm advertises Linux only. Explicitly discriminate known 64-bit Linux
 // ELF architectures; the published recovery artifact currently covers x64 GNU.
 const elfMachines = { x64: 62, arm64: 183 };
@@ -42,11 +46,55 @@ const possiblePaths = [
   path.join(__dirname, 'settings'),
   path.join(__dirname, '..', 'target', 'release', 'settings-tui'),
   path.join(__dirname, '..', 'target', 'release', 'settings'),
-  '/usr/bin/settings-tui',
-  '/usr/local/bin/settings-tui'
+  ...(installOnly ? [] : ['/usr/bin/settings-tui', '/usr/local/bin/settings-tui'])
 ];
 
 let compatibilityFailure = false;
+
+// The native --version path exits before the TUI, config, or settings code.
+// A header alone is insufficient for an npm installation: require a regular
+// package-owned candidate that actually starts and reports this exact version.
+function verifyInstallCandidate(candidate) {
+  if (!fs.lstatSync(candidate).isFile()) {
+    console.error('Install check refused a non-regular package-local executable.');
+    compatibilityFailure = true;
+    return false;
+  }
+  const probe = spawnSync(candidate, ['--version'], {
+    stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 10_000, maxBuffer: 4096
+  });
+  if (probe.error || probe.status !== 0 || typeof probe.stdout !== 'string'
+      || probe.stdout.trim() !== `settings-tui ${packageVersion}`) {
+    console.error('Install check failed: candidate did not report the exact runnable settings-tui version.');
+    compatibilityFailure = true;
+    return false;
+  }
+  return true;
+}
+
+// Publish the checked package-local binary as the launcher's first candidate.
+// An incompatible/stale bundled file must not shadow a verified local build.
+function finishInstall(candidate) {
+  let stage;
+  let success = true;
+  try {
+    if (candidate !== installedPath) {
+      stage = fs.mkdtempSync(path.join(__dirname, '.settings-tui-install-'));
+      const staged = path.join(stage, 'settings-tui');
+      fs.copyFileSync(candidate, staged, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(staged, 0o755);
+      fs.renameSync(staged, installedPath);
+    }
+  } catch (err) {
+    console.error(`Could not prepare the package-local settings-tui executable: ${err.message}`);
+    success = false;
+  } finally {
+    if (stage) fs.rmSync(stage, { recursive: true, force: true });
+  }
+  if (!success) process.exit(1);
+  console.error(`settings-tui ${packageVersion} is verified and ready. Run settings-tui.`);
+  process.exit(0);
+}
 
 // A matching ELF header does not prove its interpreter is installed. Linux
 // may report ENOENT (e.g. GNU loader absent on musl), or ENOEXEC, before
@@ -55,6 +103,10 @@ let compatibilityFailure = false;
 // do not rerun settings actions that might already have executed.
 function tryLaunch(candidate) {
   if (!isNativeExecutable(candidate)) return;
+  if (installOnly) {
+    if (verifyInstallCandidate(candidate)) finishInstall(candidate);
+    return;
+  }
   const child = spawnSync(candidate, process.argv.slice(2), {
     stdio: 'inherit'
   });
@@ -84,7 +136,8 @@ for (const candidate of possiblePaths) {
 // for this runtime even when a packaged binary requires a different loader.
 let builtPath;
 try {
-  const buildRes = spawnSync('cargo', ['build', '--release'], {
+  const buildArgs = installOnly ? ['build', '--release', '--locked'] : ['build', '--release'];
+  const buildRes = spawnSync('cargo', buildArgs, {
     cwd: path.join(__dirname, '..'),
     stdio: 'inherit'
   });
@@ -154,10 +207,9 @@ if (recoverySupported) {
       const stagedBin = path.join(stagingDir, 'settings-tui');
       if (tarRes.status === 0 && fs.existsSync(stagedBin) && fs.lstatSync(stagedBin).isFile()) {
         fs.chmodSync(stagedBin, 0o755);
-        if (isNativeExecutable(stagedBin)) {
-          const downloadedBin = path.join(destDir, 'settings-tui');
-          fs.renameSync(stagedBin, downloadedBin);
-          binPath = downloadedBin;
+        if (isNativeExecutable(stagedBin) && (!installOnly || verifyInstallCandidate(stagedBin))) {
+          fs.renameSync(stagedBin, installedPath);
+          binPath = installedPath;
         }
       }
     }
@@ -168,7 +220,10 @@ if (recoverySupported) {
   }
 }
 
-if (binPath) tryLaunch(binPath);
+if (binPath) {
+  if (installOnly) finishInstall(binPath);
+  tryLaunch(binPath);
+}
 
 console.error(compatibilityFailure
   ? 'Error: no compatible settings-tui binary could be started.'

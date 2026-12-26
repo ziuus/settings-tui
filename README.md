@@ -84,6 +84,8 @@ npx settings-tui
 ```
 
 ### 4. Install Globally via npm
+When npm runs the install script, it verifies a package-local executable by running only its exact-version command, not the settings interface. A working bundled binary skips Cargo. If needed, installation tries a locked native Cargo build and then the supported checksum-verified recovery path; if no package-local executable reports the matching version, npm installation fails rather than leaving a misleading success. Existing system installations do not satisfy npm’s install check. If lifecycle scripts are deliberately disabled, npm cannot perform this installation check; the normal runtime fallback remains available.
+
 ```bash
 npm install -g settings-tui
 
@@ -218,7 +220,7 @@ Checking Linux platform and backend capabilities...
 
 ## 🤝 Contributing & Community Roadmap
 
-The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures, architecture selection, published checksum verification and staged archive extraction. Run `node --test tests/launcher.test.js` from the repository; these tests use fake executable headers and stub commands, without launching settings or downloading files.
+The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures, architecture selection, published checksum verification and staged archive extraction. Run `node --test tests/launcher.test.js tests/installer.test.js` from the repository; launcher tests use fake executable headers and stub commands, and installer tests exercise actual offline npm lifecycle operations with harmless compiled ELF fixtures, without launching settings or downloading files.
 
 Contributions of all sizes are welcome! Please check out [CONTRIBUTING.md](CONTRIBUTING.md) for local dev setup, coding standards, and testing guidelines.
 
