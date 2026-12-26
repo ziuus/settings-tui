@@ -57,6 +57,18 @@ jobs:
           cp target/release/settings-tui bin/settings-tui
           chmod +x bin/settings-tui bin/settings-tui.js
 
+      - name: Prepare and verify immutable release assets (no upload)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_VER: ${{ steps.release-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          TARBALL="settings-tui-v${CURRENT_VER}-x86_64-unknown-linux-gnu.tar.gz"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0755 \
+            -cf - -C bin settings-tui | gzip -n > "$TARBALL"
+          sha256sum "$TARBALL" > "$TARBALL.sha256"
+          node .github/scripts/release-assets.js "$CURRENT_VER" --check
+
       - name: Publish to npm (Trusted Publishing / OIDC)
         env:
           CURRENT_VER: ${{ steps.release-version.outputs.version }}
@@ -73,15 +85,8 @@ jobs:
             }
           fi
 
-      - name: Upload Release Tarball to GitHub Release
+      - name: Publish GitHub release assets without replacement
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CURRENT_VER: ${{ steps.release-version.outputs.version }}
-        run: |
-          TARBALL="settings-tui-v${CURRENT_VER}-x86_64-unknown-linux-gnu.tar.gz"
-          tar -czf "$TARBALL" -C bin settings-tui
-          sha256sum "$TARBALL" > "$TARBALL.sha256"
-          if gh release view "v${CURRENT_VER}" >/dev/null 2>&1; then
-            gh release upload "v${CURRENT_VER}" "$TARBALL" "$TARBALL.sha256" --clobber
-          fi
-
+        run: node .github/scripts/release-assets.js "$CURRENT_VER" --publish
