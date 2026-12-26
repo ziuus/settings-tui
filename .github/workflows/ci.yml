@@ -47,6 +47,15 @@ jobs:
         with:
           node-version: '20.x'
 
+      - name: Validate release preflight against actual Cargo metadata (no publishing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          VERIFIED=$(cargo metadata --no-deps --format-version 1 --locked --offline |
+            GITHUB_REF="refs/tags/v$VERSION" node .github/scripts/check-release-version.js)
+          test "$VERIFIED" = "$VERSION"
+
       - name: Actual compiled package installation, read-only version checks and uninstall
         shell: bash
         run: |
@@ -70,4 +79,4 @@ jobs:
         with:
           node-version: '20.x'
       - name: Run isolated launcher tests
-        run: node --test tests/launcher.test.js tests/installer.test.js
+        run: node --test tests/launcher.test.js tests/installer.test.js tests/release-guard.test.js
