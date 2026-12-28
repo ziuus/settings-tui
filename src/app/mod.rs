@@ -281,16 +281,15 @@ impl Default for App {
 
 impl App {
     pub fn visible_categories(&self) -> Vec<String> {
-        if self.search_query.is_empty() {
-            self.categories.clone()
-        } else {
-            let q = self.search_query.to_lowercase();
-            self.categories
-                .iter()
-                .filter(|c| c.to_lowercase().contains(&q))
-                .cloned()
-                .collect()
-        }
+        // Global search filters results, not the category indexes used for navigation.
+        self.categories.clone()
+    }
+
+    fn close_search(&mut self) {
+        self.is_searching = false;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_selected_idx = 0;
     }
 
     pub fn adjust_sound_volume(&mut self, increase: bool, shift: bool) {
@@ -1289,16 +1288,10 @@ impl App {
 
         if self.is_searching {
             match key.code {
-                KeyCode::Esc => {
-                    self.is_searching = false;
-                }
+                KeyCode::Esc => self.close_search(),
                 KeyCode::Enter => {
-                    if !self.search_results.is_empty()
-                        && self.search_selected_idx < self.search_results.len()
-                    {
-                        let res = self.search_results[self.search_selected_idx].clone();
-                        self.is_searching = false;
-                        self.search_query.clear();
+                    if let Some(res) = self.search_results.get(self.search_selected_idx).cloned() {
+                        self.close_search();
 
                         // Find category index
                         if let Some(cat_idx) =
@@ -4397,6 +4390,41 @@ mod tests {
     }
 
     #[test]
+    fn test_search_cancel_restores_page_and_resets_results() {
+        let mut app = App::new();
+        let selected = app
+            .categories
+            .iter()
+            .position(|c| c == "Appearance")
+            .unwrap();
+        app.selected_category = selected;
+        app.selected_item = 3;
+        app.focus = Focus::Content;
+
+        app.handle_key(press(KeyCode::Char('/')));
+        for c in "wifi".chars() {
+            app.handle_key(press(KeyCode::Char(c)));
+        }
+        assert!(!app.search_results.is_empty());
+        assert_eq!(app.visible_categories(), app.categories);
+        app.clamp_selection();
+
+        app.handle_key(press(KeyCode::Esc));
+        assert!(!app.is_searching);
+        assert_eq!(app.selected_category, selected);
+        assert_eq!(app.selected_item, 3);
+        assert_eq!(app.focus, Focus::Content);
+        assert!(app.search_query.is_empty());
+        assert!(app.search_results.is_empty());
+        assert_eq!(app.search_selected_idx, 0);
+
+        app.handle_key(press(KeyCode::Char('/')));
+        assert!(app.is_searching);
+        assert!(app.search_query.is_empty());
+        assert!(app.search_results.is_empty());
+    }
+
+    #[test]
     fn test_focus_switch_right() {
         let mut app = App::new();
         assert_eq!(app.focus, Focus::Sidebar);
@@ -4576,6 +4604,9 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
 
         assert!(!app.is_searching, "Search mode should exit on selection");
+        assert!(app.search_query.is_empty());
+        assert!(app.search_results.is_empty());
+        assert_eq!(app.search_selected_idx, 0);
         assert_eq!(app.focus, Focus::Content, "Focus should switch to content");
         let sys_idx = app.categories.iter().position(|c| c == "System").unwrap();
         assert_eq!(
