@@ -348,3 +348,82 @@ test('matching checksum but wrong ELF architecture is not published', t => {
   assert.equal(r.exitCode, 1);
   assert.equal(fs.existsSync(r.fixture.bundled), false);
 });
+
+
+function prelaunchError(code) {
+  return { pid: 0, status: null, signal: null, error: Object.assign(new Error('fixture ' + code), { code }) };
+}
+
+test('matching bundled ELF with missing interpreter tries existing compatible fallback', t => {
+  const r = runLauncher(t, f => {
+    f.executable(f.bundled);
+    f.executable('/usr/bin/settings-tui');
+  }, (command, _args, f) => command === f.bundled ? prelaunchError('ENOENT') : ok(),
+  { glibc: false });
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled, '/usr/bin/settings-tui']);
+  assert.equal(r.exitCode, 0);
+  assert.match(r.stderr, /ENOENT.*Trying a compatible fallback/);
+});
+
+test('missing interpreter permits native Cargo fallback even on non-GNU Linux', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled), (command, _args, f) => {
+    if (command === f.bundled) return prelaunchError('ENOENT');
+    if (command === 'cargo') f.executable(f.built);
+    return ok();
+  }, { glibc: false });
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled, 'cargo', r.fixture.built]);
+  assert.deepEqual(r.calls.at(-1).args, ['--diagnose']);
+  assert.equal(r.exitCode, 0);
+});
+
+test('kernel exec-format rejection does not loop or request GNU recovery on non-GNU runtime', t => {
+  const r = runLauncher(t, f => f.executable(f.bundled),
+    (command, _args, f) => command === f.bundled ? prelaunchError('ENOEXEC') : fail(),
+    { glibc: false });
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled, 'cargo']);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /no compatible settings-tui binary could be started/);
+});
+
+test('started child exit 127 is preserved, not retried through another binary', t => {
+  const r = runLauncher(t, f => {
+    f.executable(f.bundled);
+    f.executable('/usr/bin/settings-tui');
+  }, () => ({ status: 127 }));
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled]);
+  assert.equal(r.exitCode, 127);
+});
+
+test('permission failure is final rather than falling through to another settings executable', t => {
+  const r = runLauncher(t, f => {
+    f.executable(f.bundled);
+    f.executable('/usr/bin/settings-tui');
+  }, () => prelaunchError('EACCES'));
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled]);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.stderr, /could not launch.*EACCES/);
+});
+
+test('verified recovered binary with missing interpreter is not redownloaded or rerun', t => {
+  const r = runLauncher(t, () => {}, (command, args, f) => {
+    if (command === 'cargo') return fail();
+    if (command === 'curl') return fixtureCurl(args);
+    if (command === 'tar') {
+      f.executable(path.join(args[args.indexOf('-C') + 1], 'settings-tui'));
+      return ok();
+    }
+    return prelaunchError('ENOENT');
+  });
+  assert.deepEqual(r.calls.map(c => c.command), ['cargo', 'curl', 'curl', 'tar', r.fixture.bundled]);
+  assert.equal(r.exitCode, 1);
+});
+
+
+test('nonzero child PID makes even a compatibility-like error final', t => {
+  const r = runLauncher(t, f => {
+    f.executable(f.bundled);
+    f.executable('/usr/bin/settings-tui');
+  }, () => ({ ...prelaunchError('ENOENT'), pid: 42 }));
+  assert.deepEqual(r.calls.map(c => c.command), [r.fixture.bundled]);
+  assert.equal(r.exitCode, 1);
+});
