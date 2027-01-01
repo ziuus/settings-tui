@@ -78,12 +78,14 @@ paru -S settings-tui-bin
 ```
 
 ### 3. Instant Run via npx (Zero Install)
-On Linux, the npm launcher recognizes native x64 and ARM64 executable headers and prefers a matching bundled or installed `settings-tui` binary. If neither is available, it attempts a local Cargo build. Automatic GitHub release recovery is currently limited to Linux x64 with a detectable GNU libc runtime, because the published artifact targets `x86_64-unknown-linux-gnu`. It requires the exact release's published `.sha256` file and a matching archive SHA-256 before extraction. Missing or invalid checksums, unsupported recovery runtimes, and mismatched binaries fail closed. A checksum from the same GitHub release is an integrity check, not an independent signature or a guarantee of runtime compatibility. Other platforms/architectures need a compatible native build.
+On Linux, the npm launcher recognizes native x64 and ARM64 executable headers and prefers a matching bundled or installed `settings-tui` binary. If neither is available, it attempts a local Cargo build. Automatic GitHub release recovery is currently limited to Linux x64 with a detectable GNU libc runtime, because the published artifact targets `x86_64-unknown-linux-gnu`. It requires the exact release's published `.sha256` file and a matching archive SHA-256 before extraction. Missing or invalid checksums, unsupported recovery runtimes, and mismatched binaries fail closed. A checksum from the same GitHub release is an integrity check, not an independent signature or a guarantee of runtime compatibility. If Linux rejects a matching executable before starting it (missing interpreter/`ENOENT` or exec-format rejection/`ENOEXEC`), the launcher tries the next candidate or native build. It preserves an actual child exit or permission error rather than rerunning a potentially state-changing command. Other platforms/architectures need a compatible native build.
 ```bash
 npx settings-tui
 ```
 
 ### 4. Install Globally via npm
+When npm runs the install script, it verifies a package-local executable by running only its exact-version command, not the settings interface. A working bundled binary skips Cargo. If needed, installation tries a locked native Cargo build and then the supported checksum-verified recovery path; if no package-local executable reports the matching version, npm installation fails rather than leaving a misleading success. Existing system installations do not satisfy npm’s install check. If lifecycle scripts are deliberately disabled, npm cannot perform this installation check; the normal runtime fallback remains available.
+
 ```bash
 npm install -g settings-tui
 
@@ -218,7 +220,7 @@ Checking Linux platform and backend capabilities...
 
 ## 🤝 Contributing & Community Roadmap
 
-The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures, architecture selection, published checksum verification and staged archive extraction. Run `node --test tests/launcher.test.js` from the repository; these tests use fake executable headers and stub commands, without launching settings or downloading files.
+The npm launcher has isolated regression tests covering native binary selection, npm shim avoidance, subprocess failures, architecture selection, published checksum verification and staged archive extraction. Run `node --test tests/launcher.test.js tests/installer.test.js` from the repository; launcher tests use fake executable headers and stub commands, and installer tests exercise actual offline npm lifecycle operations with harmless compiled ELF fixtures, without launching settings or downloading files.
 
 Contributions of all sizes are welcome! Please check out [CONTRIBUTING.md](CONTRIBUTING.md) for local dev setup, coding standards, and testing guidelines.
 

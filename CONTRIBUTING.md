@@ -130,6 +130,17 @@ cargo build --release
 
 ---
 
+## Release safeguards
+
+The release workflow only runs its publishing job for a Git tag (not a branch).
+The tag must be a stable `vX.Y.Z` version matching the root Cargo package and
+`package.json`. The preflight is read-only; normal CI verifies it using
+synthetic ref strings and the actual Cargo metadata without publishing anything.
+Do not use a manual release-workflow dispatch to test a branch. Use the normal
+PR CI for development validation.
+
+---
+
 ## 📝 Pull Request Guidelines
 
 1. **Keep PRs Focused**: One logical subsystem or feature per PR.
